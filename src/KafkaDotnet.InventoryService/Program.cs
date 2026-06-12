@@ -1,5 +1,6 @@
 using KafkaDotnet.Infrastructure;
 using KafkaDotnet.InventoryService.Consumers;
+using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 
 var builder = WebApplication.CreateBuilder(args);

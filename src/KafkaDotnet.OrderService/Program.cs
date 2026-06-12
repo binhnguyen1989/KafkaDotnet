@@ -3,6 +3,7 @@ using KafkaDotnet.Infrastructure;
 using KafkaDotnet.OrderService.Features.Orders.Commands;
 using KafkaDotnet.OrderService.Features.Orders.Consumers;
 using MediatR;
+using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using System.Text.Json;
 

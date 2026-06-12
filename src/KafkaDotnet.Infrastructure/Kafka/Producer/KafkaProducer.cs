@@ -64,7 +64,7 @@ public sealed class SchemaRegistryProducer : IKafkaProducer, IDisposable
         string? partitionKey,
         T message,
         CancellationToken ct = default)
-        where T : IIntegrationEvent
+        where T : class, IIntegrationEvent
     {
         var key = partitionKey ?? PartitionKeySelector.SelectKey(message);
 
@@ -127,7 +127,7 @@ public sealed class SchemaRegistryProducer : IKafkaProducer, IDisposable
         string key,
         T message,
         CancellationToken ct)
-        where T : IIntegrationEvent
+        where T : class, IIntegrationEvent
     {
         var producer = GetOrCreateProducer<T>();
 
@@ -169,7 +169,7 @@ public sealed class SchemaRegistryProducer : IKafkaProducer, IDisposable
         }
     }
 
-    private IProducer<string, T> GetOrCreateProducer<T>() where T : IIntegrationEvent
+    private IProducer<string, T> GetOrCreateProducer<T>() where T : class, IIntegrationEvent
     {
         lock (_producerLock)
         {

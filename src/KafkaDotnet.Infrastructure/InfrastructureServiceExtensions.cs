@@ -116,8 +116,8 @@ public static class InfrastructureServiceExtensions
 
         // ── Health checks ─────────────────────────────────────────────────────
         services.AddHealthChecks()
-            .AddNpgsql(config.GetConnectionString("Postgres")!, name: "postgres", tags: ["ready"])
-            .AddRedis(config.GetConnectionString("Redis")!,     name: "redis",    tags: ["ready"])
+            .AddNpgSql(config.GetConnectionString("Postgres")!, name: "postgres", tags: ["ready"])
+            .AddRedis(config.GetConnectionString("Redis")!, tags: ["ready"])
             .AddSchemaRegistry(config.GetSection("Kafka")["SchemaRegistryUrl"]!, tags: ["ready"]);
 
         // ── OpenTelemetry → Prometheus ────────────────────────────────────────
