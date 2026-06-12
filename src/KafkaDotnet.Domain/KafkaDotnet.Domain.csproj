@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\KafkaDotnet.SharedKernel\KafkaDotnet.SharedKernel.csproj" />
+    <ProjectReference Include="..\KafkaDotnet.Contracts\KafkaDotnet.Contracts.csproj" />
+  </ItemGroup>
+</Project>

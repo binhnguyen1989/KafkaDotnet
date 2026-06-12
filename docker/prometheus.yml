@@ -1,0 +1,17 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: order-service
+    static_configs:
+      - targets: ["order-service:8080"]
+    metrics_path: /metrics
+
+  - job_name: inventory-service
+    static_configs:
+      - targets: ["inventory-service:8080"]
+    metrics_path: /metrics
+
+  - job_name: kafka
+    static_configs:
+      - targets: ["kafka-0:9092"]

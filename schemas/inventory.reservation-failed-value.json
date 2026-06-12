@@ -1,0 +1,16 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "InventoryReservationFailedIntegrationEvent",
+  "description": "Raised when inventory cannot be reserved for an order. Version: 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["eventId", "aggregateId", "occurredOn", "orderId", "reason"],
+  "properties": {
+    "eventId":     { "type": "string", "format": "uuid" },
+    "aggregateId": { "type": "string" },
+    "eventType":   { "type": "string", "const": "inventory.reservation-failed" },
+    "occurredOn":  { "type": "string", "format": "date-time" },
+    "orderId":     { "type": "string" },
+    "reason":      { "type": "string", "minLength": 1, "maxLength": 500 }
+  }
+}
