@@ -140,6 +140,17 @@ public sealed class Order : AggregateRoot<OrderId>
         RaiseDomainEvent(new OrderInventoryReservedDomainEvent(Guid.NewGuid(), DateTime.UtcNow, Id.Value));
     }
 
+    public void Confirm()
+    {
+        if (Status != OrderStatus.InventoryReserved)
+            throw new InvalidOperationException(
+                $"Cannot confirm order in status {Status}. Must be InventoryReserved.");
+
+        Status    = OrderStatus.Confirmed;
+        UpdatedAt = DateTime.UtcNow;
+        RaiseDomainEvent(new OrderConfirmedDomainEvent(Guid.NewGuid(), DateTime.UtcNow, Id.Value));
+    }
+
     public void Cancel(string reason)
     {
         if (Status == OrderStatus.Cancelled)
@@ -163,6 +174,12 @@ public sealed record OrderCreatedDomainEvent(
 ) : IDomainEvent;
 
 public sealed record OrderInventoryReservedDomainEvent(
+    Guid EventId,
+    DateTime OccurredOn,
+    Guid OrderId
+) : IDomainEvent;
+
+public sealed record OrderConfirmedDomainEvent(
     Guid EventId,
     DateTime OccurredOn,
     Guid OrderId

@@ -31,7 +31,7 @@ public interface IKafkaProducer
     /// Explicit value → forces that key for murmur2 hashing.
     /// </param>
     Task ProduceAsync<T>(string topic, string? partitionKey, T message, CancellationToken ct = default)
-        where T : class, IIntegrationEvent;
+        where T : IIntegrationEvent;
 }
 
 // ── Idempotency ───────────────────────────────────────────────────────────────

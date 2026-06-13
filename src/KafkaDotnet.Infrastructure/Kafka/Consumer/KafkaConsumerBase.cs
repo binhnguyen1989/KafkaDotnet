@@ -37,7 +37,7 @@ public abstract class KafkaConsumerBase<TEvent>(
     ISchemaRegistryClient schemaRegistry,
     PartitionMigrationState migrationState,
     ILogger logger
-) : BackgroundService where TEvent : class, IIntegrationEvent
+) : BackgroundService where TEvent : IIntegrationEvent
 {
     private IProducer<string, byte[]>? _dltProducer;
 

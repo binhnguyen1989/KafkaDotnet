@@ -1,9 +1,9 @@
+using KafkaDotnet.OrderService.Features.Orders.Consumers;
 using FluentValidation;
 using KafkaDotnet.Infrastructure;
 using KafkaDotnet.OrderService.Features.Orders.Commands;
 using KafkaDotnet.OrderService.Features.Orders.Consumers;
 using MediatR;
-using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using System.Text.Json;
 
@@ -26,6 +26,10 @@ builder.Services.AddInfrastructure(builder.Configuration, "order-service");
 
 // ── Kafka consumers ───────────────────────────────────────────────────────────
 builder.Services.AddHostedService<InventoryReservationFailedConsumer>();
+builder.Services.AddHostedService<PaymentCapturedConsumer>();
+builder.Services.AddHostedService<PaymentFailedConsumer>();
+builder.Services.AddHostedService<PaymentAuthorisedConsumer>();
+builder.Services.AddHostedService<PaymentFailedConsumer>();
 
 // ── Global exception handler ──────────────────────────────────────────────────
 builder.Services.AddProblemDetails();

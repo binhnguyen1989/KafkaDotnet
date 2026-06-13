@@ -1,6 +1,5 @@
 using KafkaDotnet.Infrastructure;
 using KafkaDotnet.InventoryService.Consumers;
-using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -10,6 +9,7 @@ builder.Services.AddInfrastructure(builder.Configuration, "inventory-service");
 
 // ── Kafka consumers ───────────────────────────────────────────────────────────
 builder.Services.AddHostedService<OrderCreatedConsumer>();
+builder.Services.AddHostedService<PaymentFailedInventoryReleaseConsumer>();
 
 // ── Global exception handler ──────────────────────────────────────────────────
 builder.Services.AddProblemDetails();

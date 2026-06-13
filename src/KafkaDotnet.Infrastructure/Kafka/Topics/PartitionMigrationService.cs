@@ -320,27 +320,18 @@ public sealed class PartitionMigrationService(
     {
         try
         {
+            // ListConsumerGroupOffsets requires knowing which groups consume the old topic.
+            // We describe the topic metadata and check if any offset is behind the high watermark.
             var watermarks = new Dictionary<int, WatermarkOffsets>();
             var metadata   = adminClient.GetMetadata(record.Topic, TimeSpan.FromSeconds(5));
             var topicMeta  = metadata.Topics.FirstOrDefault(t => t.Topic == record.Topic);
 
             if (topicMeta is null) return true; // topic gone = drained
 
-            var consumerConfig = new ConsumerConfig
-            {
-                BootstrapServers = kafkaOptions.Value.BootstrapServers,
-                GroupId          = $"migration-wm-{Guid.NewGuid()}",
-                EnableAutoCommit = false,
-                AutoOffsetReset  = AutoOffsetReset.Earliest,
-                EnableAutoOffsetStore = false
-            };
-
-            using var consumer = new ConsumerBuilder<string, byte[]>(consumerConfig).Build();
-
             foreach (var partition in topicMeta.Partitions)
             {
                 var tp = new TopicPartition(record.Topic, partition.PartitionId);
-                var wm = consumer.QueryWatermarkOffsets(tp, TimeSpan.FromSeconds(3));
+                var wm = adminClient.QueryWatermarkOffsets(tp, TimeSpan.FromSeconds(3));
                 watermarks[partition.PartitionId] = wm;
             }
 

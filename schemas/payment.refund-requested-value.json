@@ -1,0 +1,19 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "PaymentRefundRequestedIntegrationEvent",
+  "description": "Raised when a refund is requested for a captured payment. Version: 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["eventId","aggregateId","occurredOn","orderId","originalPaymentId","refundAmount","currency","reason"],
+  "properties": {
+    "eventId":          { "type": "string", "format": "uuid" },
+    "aggregateId":      { "type": "string" },
+    "eventType":        { "type": "string", "const": "payment.refund-requested" },
+    "occurredOn":       { "type": "string", "format": "date-time" },
+    "orderId":          { "type": "string" },
+    "originalPaymentId":{ "type": "string" },
+    "refundAmount":     { "type": "number", "minimum": 0.01 },
+    "currency":         { "type": "string", "minLength": 3, "maxLength": 3 },
+    "reason":           { "type": "string", "minLength": 1 }
+  }
+}

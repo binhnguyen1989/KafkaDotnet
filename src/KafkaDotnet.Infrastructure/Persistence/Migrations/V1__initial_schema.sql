@@ -71,3 +71,37 @@ CREATE INDEX ix_processed_messages_at ON processed_messages(processed_at);
 -- SELECT pg_create_logical_replication_slot('debezium_slot', 'pgoutput');
 -- ALTER TABLE orders REPLICA IDENTITY FULL;
 -- ALTER TABLE order_line_items REPLICA IDENTITY FULL;
+
+-- ── Payments ──────────────────────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS payments (
+    id                   UUID          PRIMARY KEY,
+    order_id             VARCHAR(100)  NOT NULL,
+    customer_id          VARCHAR(100)  NOT NULL,
+    amount               NUMERIC(18,2) NOT NULL CHECK (amount > 0),
+    currency             CHAR(3)       NOT NULL,
+    status               VARCHAR(30)   NOT NULL DEFAULT 'Pending',
+    gateway_reference    VARCHAR(200),
+    failure_reason       TEXT,
+    failure_code         VARCHAR(100),
+    attempt_count        INT           NOT NULL DEFAULT 0,
+    -- Tokenised payment method — NEVER store raw PAN
+    method_type          VARCHAR(50)   NOT NULL,
+    method_last4         CHAR(4)       NOT NULL,
+    method_expiry_month  CHAR(2)       NOT NULL,
+    method_expiry_year   CHAR(4)       NOT NULL,
+    method_token         VARCHAR(500)  NOT NULL,  -- vault/gateway token reference
+    created_at           TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+    updated_at           TIMESTAMPTZ,
+    version              INT           NOT NULL DEFAULT 0,
+    -- One payment per order enforced at DB level
+    CONSTRAINT uq_payments_order_id UNIQUE (order_id)
+);
+
+-- Look up by order during saga
+CREATE INDEX ix_payments_order_id  ON payments(order_id);
+-- Look up pending payments for reconciliation background job
+CREATE INDEX ix_payments_status    ON payments(status) WHERE status IN ('Pending','Authorised');
+
+-- ── Add orders.confirmed to order status (run if adding to existing schema) ────
+-- ALTER TABLE orders ADD COLUMN IF NOT EXISTS confirmed_at TIMESTAMPTZ;

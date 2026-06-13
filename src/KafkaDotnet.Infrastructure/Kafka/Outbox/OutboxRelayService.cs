@@ -41,8 +41,15 @@ public sealed class OutboxRelayService(
     {
         ["orders.created"]               = typeof(OrderCreatedIntegrationEvent),
         ["orders.cancelled"]             = typeof(OrderCancelledIntegrationEvent),
+        ["orders.confirmed"]             = typeof(OrderConfirmedIntegrationEvent),
         ["inventory.reserved"]           = typeof(InventoryReservedIntegrationEvent),
-        ["inventory.reservation-failed"] = typeof(InventoryReservationFailedIntegrationEvent)
+        ["inventory.reservation-failed"] = typeof(InventoryReservationFailedIntegrationEvent),
+        ["payment.requested"]            = typeof(PaymentRequestedIntegrationEvent),
+        ["payment.authorised"]           = typeof(PaymentAuthorisedIntegrationEvent),
+        ["payment.captured"]             = typeof(PaymentCapturedIntegrationEvent),
+        ["payment.failed"]               = typeof(PaymentFailedIntegrationEvent),
+        ["payment.refund-requested"]     = typeof(PaymentRefundRequestedIntegrationEvent),
+        ["payment.refunded"]             = typeof(PaymentRefundedIntegrationEvent)
     };
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

@@ -1,0 +1,33 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "PaymentRequestedIntegrationEvent",
+  "description": "Raised when payment should be initiated after inventory is reserved. Version: 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["eventId","aggregateId","occurredOn","orderId","customerId","amount","currency","paymentMethod"],
+  "properties": {
+    "eventId":     { "type": "string", "format": "uuid" },
+    "aggregateId": { "type": "string" },
+    "eventType":   { "type": "string", "const": "payment.requested" },
+    "occurredOn":  { "type": "string", "format": "date-time" },
+    "orderId":     { "type": "string" },
+    "customerId":  { "type": "string" },
+    "amount":      { "type": "number", "minimum": 0.01 },
+    "currency":    { "type": "string", "minLength": 3, "maxLength": 3 },
+    "paymentMethod": { "$ref": "#/definitions/PaymentMethodDto" }
+  },
+  "definitions": {
+    "PaymentMethodDto": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "token"],
+      "properties": {
+        "type":        { "type": "string", "enum": ["card", "bank_transfer"] },
+        "last4":       { "type": "string", "maxLength": 4 },
+        "expiryMonth": { "type": "string", "maxLength": 2 },
+        "expiryYear":  { "type": "string", "maxLength": 4 },
+        "token":       { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

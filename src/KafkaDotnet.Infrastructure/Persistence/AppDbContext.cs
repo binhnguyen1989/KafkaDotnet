@@ -1,4 +1,5 @@
 using KafkaDotnet.Domain.Orders.Aggregates;
+using KafkaDotnet.Domain.Payments.Aggregates;
 using KafkaDotnet.Infrastructure.Kafka.Outbox;
 using KafkaDotnet.SharedKernel.Domain;
 using Microsoft.EntityFrameworkCore;
@@ -11,7 +12,8 @@ public sealed class AppDbContext(
     IMediator mediator
 ) : DbContext(options)
 {
-    public DbSet<Order> Orders => Set<Order>();
+    public DbSet<Order>   Orders   => Set<Order>();
+    public DbSet<Payment> Payments => Set<Payment>();
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
     public DbSet<ProcessedMessage> ProcessedMessages => Set<ProcessedMessage>();
 

@@ -112,6 +112,18 @@ public sealed class OrderCreatedConsumer(
                 },
                 transaction: tx);
 
+            // Write reservation rows for rollback on payment failure
+            if (allAvailable)
+            {
+                foreach (var item in reservedItems)
+                    await conn.ExecuteAsync(
+                        "INSERT INTO inventory_reservations (order_id, product_id, quantity) 
+                         VALUES (@OrderId, @ProductId, @Quantity) 
+                         ON CONFLICT (order_id, product_id) WHERE released_at IS NULL DO NOTHING",
+                        new { OrderId = evt.AggregateId, item.ProductId, item.Quantity },
+                        transaction: tx);
+            }
+
             await tx.CommitAsync(ct);
 
             logger.LogInformation(

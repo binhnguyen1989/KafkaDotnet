@@ -1,6 +1,8 @@
 using Confluent.SchemaRegistry;
 using KafkaDotnet.Infrastructure.Kafka.Topics;
 using KafkaDotnet.Domain.Orders.Repositories;
+using KafkaDotnet.Domain.Payments.Repositories;
+using KafkaDotnet.Infrastructure.Payment;
 using KafkaDotnet.Infrastructure.BackgroundJobs;
 using KafkaDotnet.Infrastructure.Idempotency;
 using KafkaDotnet.Infrastructure.Kafka.Consumer;
@@ -15,6 +17,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Npgsql;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using StackExchange.Redis;
@@ -113,11 +116,17 @@ public static class InfrastructureServiceExtensions
 
         // ── Repositories ──────────────────────────────────────────────────────
         services.AddScoped<IOrderRepository, OrderRepository>();
+        services.AddScoped<IPaymentRepository, PaymentRepository>();
+
+        // ── Payment gateway (override in each service's Program.cs) ───────────
+        // Registered as singleton here as a fallback stub.
+        // PaymentService.Program.cs overrides with the real gateway.
+        services.TryAddSingleton<IPaymentGateway, StubPaymentGateway>();
 
         // ── Health checks ─────────────────────────────────────────────────────
         services.AddHealthChecks()
-            .AddNpgSql(config.GetConnectionString("Postgres")!, name: "postgres", tags: ["ready"])
-            .AddRedis(config.GetConnectionString("Redis")!, tags: ["ready"])
+            .AddNpgsql(config.GetConnectionString("Postgres")!, name: "postgres", tags: ["ready"])
+            .AddRedis(config.GetConnectionString("Redis")!,     name: "redis",    tags: ["ready"])
             .AddSchemaRegistry(config.GetSection("Kafka")["SchemaRegistryUrl"]!, tags: ["ready"]);
 
         // ── OpenTelemetry → Prometheus ────────────────────────────────────────
