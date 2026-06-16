@@ -1,5 +1,8 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using Confluent.Kafka;
 using Confluent.SchemaRegistry;
+using KafkaDotnet.Infrastructure.Kafka.Metrics;
 using KafkaDotnet.Infrastructure.Kafka.Topics;
 using Confluent.SchemaRegistry.Serdes;
 using KafkaDotnet.SharedKernel.Abstractions;
@@ -36,14 +39,43 @@ public abstract class KafkaConsumerBase<TEvent>(
     IOptions<KafkaOptions> kafkaOptions,
     ISchemaRegistryClient schemaRegistry,
     PartitionMigrationState migrationState,
+    KafkaMetrics metrics,
     ILogger logger
 ) : BackgroundService where TEvent : IIntegrationEvent
 {
     private IProducer<string, byte[]>? _dltProducer;
+    // Per-partition semaphores ensure ordering within a partition while allowing
+    // parallelism across partitions
+    private readonly ConcurrentDictionary<int, SemaphoreSlim> _partitionLocks = new();
 
     protected abstract string Topic { get; }
     protected abstract string ConsumerGroupId { get; }
     protected virtual int MaxRetries => 3;
+
+    /// <summary>
+    /// Max messages processed concurrently from different partitions.
+    /// Messages from the SAME partition are always processed sequentially (Kafka ordering guarantee).
+    /// Increase for consumers with high-latency I/O (payment gateway, external APIs).
+    /// Default 4 = reasonable for DB-bound consumers.
+    /// </summary>
+    protected virtual int MaxConcurrentMessages => 4;
+
+    /// <summary>
+    /// FetchMaxWaitMs: how long the broker waits before returning an empty fetch response.
+    /// Default (500ms) adds up to 500ms latency per saga step at low message rates.
+    ///
+    /// Latency-sensitive consumers (payment, inventory, order-saga): 50ms
+    ///   - Each saga step fires ~1 message; we want to process it immediately
+    ///   - At 1 order/second, 500ms default adds 500ms per step × 4 steps = 2s saga delay
+    ///
+    /// Throughput-sensitive consumers (notification, reporting): 200ms
+    ///   - Slightly larger batches reduce per-message overhead
+    ///   - Small extra latency is acceptable for non-critical notifications
+    ///
+    /// FetchMinBytes=1: respond as soon as any data is available.
+    /// Default=1 so this is explicit for clarity.
+    /// </summary>
+    protected virtual int FetchMaxWaitMs => 50;
 
     /// <summary>
     /// false → base runs Redis idempotency before HandleAsync.
@@ -91,7 +123,17 @@ public abstract class KafkaConsumerBase<TEvent>(
             EnableAutoOffsetStore = false,
             IsolationLevel        = IsolationLevel.ReadCommitted,
             MaxPollIntervalMs     = 300_000,
-            SessionTimeoutMs      = 30_000
+            SessionTimeoutMs      = 30_000,
+
+            // ── Latency tuning ────────────────────────────────────────────────
+            // FetchMinBytes=1: broker responds as soon as any data is available.
+            // FetchMaxWaitMs:  per-consumer override — latency-sensitive consumers
+            //   (payment, order-saga) use 50ms; notification uses 200ms.
+            // At low order volume (1/sec), the default 500ms FetchMaxWaitMs adds
+            // up to 500ms latency per saga step × 4 steps = 2s end-to-end delay
+            // BEFORE any handler runs. These settings eliminate that dead time.
+            FetchMinBytes         = 1,
+            FetchWaitMaxMs        = FetchMaxWaitMs
         };
 
         // Consumer reads raw bytes so we can hand them to the JsonDeserializer
@@ -118,16 +160,51 @@ public abstract class KafkaConsumerBase<TEvent>(
         logger.LogInformation("[{Group}] Subscribed to: {Topics}",
             ConsumerGroupId, string.Join(", ", topicsToSubscribe));
 
-        var retryPipeline = BuildRetryPipeline();
+        var retryPipeline        = BuildRetryPipeline();
+        // Global semaphore caps total concurrent message processing across all partitions
+        using var globalSemaphore = new SemaphoreSlim(MaxConcurrentMessages, MaxConcurrentMessages);
+        var activeTasks           = new List<Task>();
 
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                var result = consumer.Consume(stoppingToken);
+                var result = consumer.Consume(TimeSpan.FromMilliseconds(100));
                 if (result?.Message is null) continue;
 
-                await ProcessMessageAsync(result, consumer, deserializer, retryPipeline, stoppingToken);
+                // Per-partition lock: messages from the same partition are queued sequentially.
+                // Messages from different partitions can run in parallel up to MaxConcurrentMessages.
+                var partitionLock = _partitionLocks.GetOrAdd(
+                    result.Partition.Value, _ => new SemaphoreSlim(1, 1));
+
+                await globalSemaphore.WaitAsync(stoppingToken);
+
+                var task = Task.Run(async () =>
+                {
+                    await partitionLock.WaitAsync(stoppingToken);
+                    try
+                    {
+                        var sw = Stopwatch.StartNew();
+                        await ProcessMessageAsync(result, consumer, deserializer, retryPipeline, stoppingToken);
+                        metrics.MessagesConsumed.Add(1,
+                            new("topic", Topic),
+                            new("partition", result.Partition.Value.ToString()),
+                            new("consumer_group", ConsumerGroupId));
+                        metrics.ConsumeLatencyMs.Record(sw.ElapsedMilliseconds,
+                            new("topic", Topic));
+                    }
+                    finally
+                    {
+                        partitionLock.Release();
+                        globalSemaphore.Release();
+                    }
+                }, stoppingToken);
+
+                activeTasks.Add(task);
+
+                // Prune completed tasks periodically to avoid unbounded list growth
+                if (activeTasks.Count > MaxConcurrentMessages * 2)
+                    activeTasks.RemoveAll(t => t.IsCompleted);
             }
             catch (OperationCanceledException) { break; }
             catch (ConsumeException ex)
@@ -135,6 +212,10 @@ public abstract class KafkaConsumerBase<TEvent>(
                 logger.LogError(ex, "[{Group}] ConsumeException on {Topic}", ConsumerGroupId, Topic);
             }
         }
+
+        // Drain in-flight tasks before stopping
+        try { await Task.WhenAll(activeTasks); }
+        catch (Exception ex) { logger.LogError(ex, "[{Group}] Error draining active tasks", ConsumerGroupId); }
 
         consumer.Close();
     }

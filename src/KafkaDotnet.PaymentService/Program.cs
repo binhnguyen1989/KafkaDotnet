@@ -1,3 +1,4 @@
+using KafkaDotnet.PaymentService.BackgroundJobs;
 using FluentValidation;
 using KafkaDotnet.Domain.Payments.Repositories;
 using KafkaDotnet.Infrastructure;
@@ -25,6 +26,9 @@ builder.Services.AddScoped<IPaymentRepository, PaymentRepository>();
 
 // ── FluentValidation ──────────────────────────────────────────────────────────
 builder.Services.AddValidatorsFromAssemblyContaining<Program>();
+
+// ── Payment capture worker (decoupled from consumer thread) ──────────────────
+builder.Services.AddHostedService<PaymentCaptureWorker>();
 
 // ── Kafka consumers ───────────────────────────────────────────────────────────
 builder.Services.AddHostedService<InventoryReservedConsumer>();

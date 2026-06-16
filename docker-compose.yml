@@ -150,6 +150,20 @@ services:
       Kafka__SchemaRegistryUrl: "http://schema-registry:8081"
     ports: ["5003:8080"]
 
+
+  # ── NotificationService (billing + order notifications) ──────────────────────
+  notification-service:
+    build:
+      context: .
+      dockerfile: src/KafkaDotnet.NotificationService/Dockerfile
+    depends_on: [postgres, redis, kafka-0]
+    environment:
+      ConnectionStrings__Postgres: "Host=postgres;Port=5432;Database=orders_db;Username=app;Password=secret"
+      ConnectionStrings__Redis: "redis:6379"
+      Kafka__BootstrapServers: "kafka-0:9092,kafka-1:9092,kafka-2:9092"
+      Kafka__SchemaRegistryUrl: "http://schema-registry:8081"
+    ports: ["5004:8080"]
+
   # ── Prometheus ───────────────────────────────────────────────────────────────
   prometheus:
     image: prom/prometheus:v2.53.0

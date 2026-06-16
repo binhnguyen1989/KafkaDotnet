@@ -19,3 +19,5 @@ Global
     Release|Any CPU = Release|Any CPU
   EndGlobalSection
 EndGlobal
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "KafkaDotnet.NotificationService", "src\KafkaDotnet.NotificationService\KafkaDotnet.NotificationService.csproj", "{77777777-7777-7777-7777-777777777777}"
+EndProject

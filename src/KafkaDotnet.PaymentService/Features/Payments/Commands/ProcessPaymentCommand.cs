@@ -212,10 +212,11 @@ public sealed class ProcessPaymentHandler(
             throw;
         }
 
-        // ── 7. Capture (only if authorised) ───────────────────────────────────
-        if (authResult.IsSuccess)
-            await CaptureAsync(pendingPayment, ct);
-
+        // ── 7. Capture is handled by PaymentCaptureWorker (background service) ──
+        // The consumer thread is released here — handler is done.
+        // PaymentCaptureWorker polls payments WHERE status='Authorised' and
+        // captures them in parallel, then writes PaymentCaptured to the outbox.
+        // This decouples the ~500ms Capture latency from the consumer pipeline.
         return Result<ProcessPaymentResponse>.Success(new ProcessPaymentResponse(
             pendingPayment.Id.Value,
             pendingPayment.Status.ToString(),
