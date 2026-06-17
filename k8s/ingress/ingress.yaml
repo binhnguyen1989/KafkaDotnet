@@ -1,0 +1,100 @@
+---
+# ── Ingress — KafkaDotnet API Gateway ─────────────────────────────────────────
+# Requires: kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/main/deploy/static/provider/cloud/deploy.yaml
+#
+# Routes:
+#   /api/orders      → order-service:80
+#   /api/inventory   → inventory-service:80
+#   /api/payments    → payment-service:80
+#   /kafka/migrations → order-service:80  (partition migration status)
+#
+# TLS: cert-manager ClusterIssuer "letsencrypt-prod" (install cert-manager first)
+# For local dev: remove tls block and use http://localhost
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: kafkadotnet-ingress
+  namespace: services
+  annotations:
+    nginx.ingress.kubernetes.io/rewrite-target: /
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "60"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "60"
+    nginx.ingress.kubernetes.io/proxy-body-size: "1m"
+    # Rate limiting — prevents abuse on payment endpoints
+    nginx.ingress.kubernetes.io/limit-rps: "50"
+    nginx.ingress.kubernetes.io/limit-connections: "20"
+    # TLS via cert-manager
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - api.kafkadotnet.example.com
+      secretName: kafkadotnet-tls
+  rules:
+    - host: api.kafkadotnet.example.com
+      http:
+        paths:
+          - path: /api/orders
+            pathType: Prefix
+            backend:
+              service:
+                name: order-service
+                port:
+                  name: http
+          - path: /api/kafka
+            pathType: Prefix
+            backend:
+              service:
+                name: order-service
+                port:
+                  name: http
+          - path: /api/payments
+            pathType: Prefix
+            backend:
+              service:
+                name: payment-service
+                port:
+                  name: http
+          - path: /health
+            pathType: Prefix
+            backend:
+              service:
+                name: order-service
+                port:
+                  name: http
+---
+# ── Internal Ingress — Grafana + Prometheus ────────────────────────────────────
+# Separate ingress for monitoring — restrict to VPN/internal network via annotations
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: monitoring-ingress
+  namespace: monitoring
+  annotations:
+    nginx.ingress.kubernetes.io/rewrite-target: /
+    # Restrict to internal CIDR — replace with your VPN range
+    nginx.ingress.kubernetes.io/whitelist-source-range: "10.0.0.0/8,192.168.0.0/16"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: grafana.kafkadotnet.internal
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: grafana
+                port:
+                  name: web
+    - host: prometheus.kafkadotnet.internal
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: prometheus
+                port:
+                  name: web

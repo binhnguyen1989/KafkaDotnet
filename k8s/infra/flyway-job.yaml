@@ -1,0 +1,173 @@
+---
+# ── Flyway migration Job ───────────────────────────────────────────────────────
+# Runs AFTER postgres StatefulSet is Ready.
+# Apply order: kubectl apply -f k8s/infra/postgres.yaml
+#              kubectl wait --for=condition=ready pod -l app=postgres -n infra --timeout=120s
+#              kubectl apply -f k8s/infra/flyway-job.yaml
+#
+# The Job is idempotent — re-applying is safe (Flyway skips already-applied migrations).
+# Delete and recreate to re-run: kubectl delete job flyway-migrate -n infra
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: flyway-migrate
+  namespace: infra
+  labels:
+    app: flyway
+spec:
+  backoffLimit: 5
+  ttlSecondsAfterFinished: 3600   # auto-clean Job pod after 1h
+  template:
+    spec:
+      restartPolicy: OnFailure
+      initContainers:
+        # Wait until postgres is actually accepting connections before Flyway runs
+        - name: wait-for-postgres
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              until nc -z postgres.infra.svc.cluster.local 5432; do
+                echo "Waiting for postgres..."
+                sleep 2
+              done
+              echo "Postgres is up"
+      containers:
+        - name: flyway
+          image: flyway/flyway:10
+          args:
+            - -url=jdbc:postgresql://postgres.infra.svc.cluster.local:5432/orders_db
+            - -user=app
+            - -password=$(POSTGRES_PASSWORD)
+            - -locations=filesystem:/flyway/sql
+            - -connectRetries=10
+            - migrate
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: db-secret
+                  key: postgres-password
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "200m"
+          volumeMounts:
+            - name: migrations
+              mountPath: /flyway/sql
+      volumes:
+        - name: migrations
+          configMap:
+            name: postgres-migrations
+---
+# ── Migration SQL ConfigMap ────────────────────────────────────────────────────
+# Embeds V1__initial_schema.sql so it's available inside the Job pod.
+# In production: use a dedicated image with migrations baked in, or mount from
+# a PVC populated by CI/CD. This ConfigMap approach works for up to ~1MB of SQL.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-migrations
+  namespace: infra
+data:
+  V1__initial_schema.sql: |
+    -- Extensions
+    CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+    CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+
+    -- Orders
+    CREATE TABLE IF NOT EXISTS orders (
+        id          UUID         PRIMARY KEY,
+        customer_id VARCHAR(100) NOT NULL,
+        status      VARCHAR(50)  NOT NULL DEFAULT 'Pending',
+        created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+        updated_at  TIMESTAMPTZ,
+        version     INT          NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS order_line_items (
+        id           UUID          PRIMARY KEY,
+        order_id     UUID          NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+        product_id   VARCHAR(100)  NOT NULL,
+        product_name VARCHAR(200)  NOT NULL,
+        quantity     INT           NOT NULL CHECK (quantity > 0),
+        unit_price   NUMERIC(18,2) NOT NULL,
+        currency     VARCHAR(3)    NOT NULL DEFAULT 'USD'
+    );
+    CREATE INDEX IF NOT EXISTS ix_order_line_items_order_id ON order_line_items(order_id);
+
+    -- Inventory
+    CREATE TABLE IF NOT EXISTS inventory (
+        product_id VARCHAR(100) PRIMARY KEY,
+        quantity   INT          NOT NULL DEFAULT 0 CHECK (quantity >= 0),
+        updated_at TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS inventory_reservations (
+        id          UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
+        order_id    VARCHAR(100) NOT NULL,
+        product_id  VARCHAR(100) NOT NULL REFERENCES inventory(product_id),
+        quantity    INT          NOT NULL CHECK (quantity > 0),
+        reserved_at TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+        released_at TIMESTAMPTZ,
+        CONSTRAINT uq_reservation_order_product UNIQUE (order_id, product_id)
+    );
+    CREATE INDEX IF NOT EXISTS ix_inventory_reservations_active ON inventory_reservations(order_id) WHERE released_at IS NULL;
+    CREATE INDEX IF NOT EXISTS ix_inventory_reservations_age ON inventory_reservations(reserved_at) WHERE released_at IS NULL;
+
+    -- Outbox
+    CREATE TABLE IF NOT EXISTS outbox_messages (
+        id               UUID         PRIMARY KEY,
+        aggregate_id     VARCHAR(100) NOT NULL,
+        event_type       VARCHAR(200) NOT NULL,
+        payload          JSONB        NOT NULL,
+        occurred_on      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+        processed_at     TIMESTAMPTZ,
+        error            TEXT,
+        retry_count      INT          NOT NULL DEFAULT 0,
+        next_retry_after TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+        claimed_at       TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS ix_outbox_relay_poll
+        ON outbox_messages (processed_at, next_retry_after, occurred_on)
+        WHERE processed_at IS NULL AND retry_count < 5 AND claimed_at IS NULL;
+
+    -- Idempotency
+    CREATE TABLE IF NOT EXISTS processed_messages (
+        consumer_group VARCHAR(100) NOT NULL,
+        event_id       UUID         NOT NULL,
+        processed_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (consumer_group, event_id)
+    );
+    CREATE INDEX IF NOT EXISTS ix_processed_messages_at ON processed_messages(processed_at);
+
+    -- Payments
+    CREATE TABLE IF NOT EXISTS payments (
+        id                   UUID          PRIMARY KEY,
+        order_id             VARCHAR(100)  NOT NULL,
+        customer_id          VARCHAR(100)  NOT NULL,
+        amount               NUMERIC(18,2) NOT NULL CHECK (amount > 0),
+        currency             CHAR(3)       NOT NULL,
+        status               VARCHAR(30)   NOT NULL DEFAULT 'Pending',
+        gateway_reference    VARCHAR(200),
+        failure_reason       TEXT,
+        failure_code         VARCHAR(100),
+        attempt_count        INT           NOT NULL DEFAULT 0,
+        method_type          VARCHAR(50)   NOT NULL,
+        method_last4         CHAR(4)       NOT NULL,
+        method_expiry_month  CHAR(2)       NOT NULL,
+        method_expiry_year   CHAR(4)       NOT NULL,
+        method_token         VARCHAR(500)  NOT NULL,
+        created_at           TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+        updated_at           TIMESTAMPTZ,
+        version              INT           NOT NULL DEFAULT 0,
+        CONSTRAINT uq_payments_order_id UNIQUE (order_id)
+    );
+    CREATE INDEX IF NOT EXISTS ix_payments_order_id ON payments(order_id);
+    CREATE INDEX IF NOT EXISTS ix_payments_status ON payments(status) WHERE status IN ('Pending','Authorised');
+
+    -- Enable logical replication for Debezium CDC
+    -- ALTER SYSTEM SET wal_level = 'logical';
+    -- SELECT pg_create_logical_replication_slot('debezium_slot', 'pgoutput');

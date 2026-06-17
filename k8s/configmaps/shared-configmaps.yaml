@@ -1,0 +1,53 @@
+---
+# ── Shared Kafka ConfigMap ─────────────────────────────────────────────────────
+# All services reference this — change bootstrap servers once, applies everywhere.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-config
+  namespace: services
+data:
+  KAFKA_BOOTSTRAP_SERVERS: "kafka-0.kafka-headless.kafka.svc.cluster.local:9092,kafka-1.kafka-headless.kafka.svc.cluster.local:9092,kafka-2.kafka-headless.kafka.svc.cluster.local:9092"
+  KAFKA_SCHEMA_REGISTRY_URL: "http://schema-registry.kafka.svc.cluster.local:8081"
+  KAFKA_AUTO_REGISTER_SCHEMAS: "false"
+  KAFKA_SUBJECT_NAME_STRATEGY: "Topic"
+  ASPNETCORE_ENVIRONMENT: "Production"
+  ASPNETCORE_URLS: "http://+:8080"
+---
+# ── LagReporter ConfigMap — per-service consumer group lists ──────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: lag-reporter-order-service
+  namespace: services
+data:
+  LagReporter__PollIntervalSeconds: "15"
+  LagReporter__ConsumerGroups__0: "order-saga"
+  LagReporter__ConsumerGroups__1: "notification-service"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: lag-reporter-inventory-service
+  namespace: services
+data:
+  LagReporter__PollIntervalSeconds: "15"
+  LagReporter__ConsumerGroups__0: "inventory-service"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: lag-reporter-payment-service
+  namespace: services
+data:
+  LagReporter__PollIntervalSeconds: "15"
+  LagReporter__ConsumerGroups__0: "payment-service"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: lag-reporter-notification-service
+  namespace: services
+data:
+  LagReporter__PollIntervalSeconds: "15"
+  LagReporter__ConsumerGroups__0: "notification-service"

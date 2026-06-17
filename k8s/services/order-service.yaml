@@ -1,9 +1,4 @@
 ---
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: services
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -11,40 +6,76 @@ metadata:
   namespace: services
   labels:
     app: order-service
+    version: "1.0"
 spec:
   replicas: 2
   selector:
     matchLabels:
       app: order-service
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge:        1
+      maxUnavailable:  0    # zero-downtime rolling deploy
   template:
     metadata:
       labels:
         app: order-service
       annotations:
         prometheus.io/scrape: "true"
-        prometheus.io/path: "/metrics"
-        prometheus.io/port: "8080"
+        prometheus.io/path:   "/metrics"
+        prometheus.io/port:   "8080"
     spec:
+      imagePullSecrets:
+        - name: registry-credentials
+
+      terminationGracePeriodSeconds: 60
+
       containers:
         - name: order-service
           image: your-registry/order-service:latest
+          imagePullPolicy: Always
           ports:
             - containerPort: 8080
+              name: http
+
           env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: "Production"
+            - name: ASPNETCORE_URLS
+              value: "http://+:8080"
+
             - name: ConnectionStrings__Postgres
               valueFrom:
                 secretKeyRef:
                   name: db-secret
                   key: connection-string
+
             - name: ConnectionStrings__Redis
               valueFrom:
                 secretKeyRef:
                   name: redis-secret
                   key: connection-string
+
             - name: Kafka__BootstrapServers
               value: "kafka-0.kafka-headless.kafka.svc.cluster.local:9092,kafka-1.kafka-headless.kafka.svc.cluster.local:9092,kafka-2.kafka-headless.kafka.svc.cluster.local:9092"
+
             - name: Kafka__SchemaRegistryUrl
               value: "http://schema-registry.kafka.svc.cluster.local:8081"
+
+            # PRODUCTION: schemas must be pre-registered via CI job
+            - name: Kafka__AutoRegisterSchemas
+              value: "false"
+
+            - name: Kafka__SubjectNameStrategy
+              value: "Topic"
+
+            # Consumer lag reporter
+            - name: LagReporter__ConsumerGroups__0
+              value: "order-saga"
+            - name: LagReporter__PollIntervalSeconds
+              value: "15"
+
           resources:
             requests:
               memory: "256Mi"
@@ -52,30 +83,45 @@ spec:
             limits:
               memory: "512Mi"
               cpu: "500m"
+
           readinessProbe:
             httpGet:
               path: /health/ready
               port: 8080
-            initialDelaySeconds: 10
-            periodSeconds: 5
+            initialDelaySeconds: 15
+            periodSeconds:       5
+            timeoutSeconds:      3
+            failureThreshold:    3
+
           livenessProbe:
             httpGet:
               path: /health/live
               port: 8080
             initialDelaySeconds: 30
-            periodSeconds: 15
+            periodSeconds:       15
+            timeoutSeconds:      5
+            failureThreshold:    3
+
+          lifecycle:
+            preStop:
+              exec:
+                # Allow in-flight requests to drain before pod is terminated
+                command: ["/bin/sh", "-c", "sleep 10"]
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: order-service
   namespace: services
+  labels:
+    app: order-service
 spec:
   selector:
     app: order-service
   ports:
     - port: 80
       targetPort: 8080
+      name: http
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
@@ -96,6 +142,12 @@ spec:
         target:
           type: Utilization
           averageUtilization: 70
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 80
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget

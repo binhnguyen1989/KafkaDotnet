@@ -1,0 +1,321 @@
+---
+# ── Prometheus PVC — survives pod restarts ─────────────────────────────────────
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prometheus-data
+  namespace: monitoring
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 20Gi
+---
+---
+# ── Prometheus ConfigMap ───────────────────────────────────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: monitoring
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval:     15s
+      evaluation_interval: 15s
+      external_labels:
+        cluster: kafkadotnet
+        env:     production
+
+    rule_files:
+      - /etc/prometheus/rules/*.yaml
+
+    alerting:
+      alertmanagers:
+        - static_configs:
+            - targets: ["alertmanager:9093"]
+
+    scrape_configs:
+      # ── .NET Services ───────────────────────────────────────────────────────
+      - job_name: order-service
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [services]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            action: keep
+            regex: order-service
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+
+      - job_name: inventory-service
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [services]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            action: keep
+            regex: inventory-service
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+
+      - job_name: payment-service
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [services]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            action: keep
+            regex: payment-service
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+
+      # ── Kafka (JMX exporter on port 9404) ───────────────────────────────────
+      - job_name: kafka
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [kafka]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            action: keep
+            regex: kafka
+          - source_labels: [__address__]
+            action: replace
+            regex: ([^:]+):.*
+            replacement: $1:9404
+            target_label: __address__
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: broker
+
+      # ── Schema Registry ──────────────────────────────────────────────────────
+      - job_name: schema-registry
+        static_configs:
+          - targets: ["schema-registry.kafka.svc.cluster.local:8081"]
+        metrics_path: /metrics
+
+      # ── PostgreSQL exporter ──────────────────────────────────────────────────
+      - job_name: postgres
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [infra]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            action: keep
+            regex: postgres
+          - source_labels: [__address__]
+            action: replace
+            regex: ([^:]+):.*
+            replacement: $1:9187
+            target_label: __address__
+
+      # ── Redis exporter ───────────────────────────────────────────────────────
+      - job_name: redis
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [infra]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            action: keep
+            regex: redis
+          - source_labels: [__address__]
+            action: replace
+            regex: ([^:]+):.*
+            replacement: $1:9121
+            target_label: __address__
+
+  alerts.yaml: |
+    groups:
+      - name: kafkadotnet.alerts
+        rules:
+          # ── Consumer lag alerts ────────────────────────────────────────────
+          - alert: HighConsumerLag
+            expr: kafka_consumer_lag_total > 5000
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High Kafka consumer lag"
+              description: "Consumer group {{ $labels.consumer_group }} on topic {{ $labels.topic }} has lag {{ $value }}"
+
+          - alert: CriticalConsumerLag
+            expr: kafka_consumer_lag_total > 50000
+            for: 2m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Critical Kafka consumer lag — delivery SLO at risk"
+              description: "Consumer group {{ $labels.consumer_group }} lag={{ $value }}"
+
+          # ── Outbox alerts ──────────────────────────────────────────────────
+          - alert: OutboxPendingMessages
+            expr: outbox_pending_count > 1000
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Outbox relay falling behind"
+              description: "{{ $value }} messages pending in outbox_messages"
+
+          - alert: StaleClaimed
+            expr: outbox_stale_claimed_count > 0
+            for: 2m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Stale claimed outbox rows detected"
+              description: "{{ $value }} rows claimed but not processed — possible pod crash"
+
+          # ── Payment flow alerts ────────────────────────────────────────────
+          - alert: PaymentFailureRate
+            expr: rate(kafka_messages_consumed_total{topic="payment.failed"}[5m]) > 0.1
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Payment failure rate elevated"
+              description: "{{ $value }} payment failures/sec"
+
+          # ── Inventory alerts ───────────────────────────────────────────────
+          - alert: OrphanedReservations
+            expr: inventory_orphaned_reservations > 0
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Orphaned inventory reservations detected"
+              description: "{{ $value }} reservations not released — products may appear unavailable"
+
+          # ── Service health ─────────────────────────────────────────────────
+          - alert: ServiceDown
+            expr: up{job=~"order-service|inventory-service|payment-service"} == 0
+            for: 1m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Service {{ $labels.job }} is down"
+---
+# ── RBAC for Prometheus pod discovery ─────────────────────────────────────────
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus
+  namespace: monitoring
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: prometheus
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "nodes/proxy", "services", "endpoints", "pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["extensions"]
+    resources: ["ingresses"]
+    verbs: ["get", "list", "watch"]
+  - nonResourceURLs: ["/metrics"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: prometheus
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: prometheus
+subjects:
+  - kind: ServiceAccount
+    name: prometheus
+    namespace: monitoring
+---
+# ── Prometheus Deployment ──────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: monitoring
+  labels:
+    app: prometheus
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: prometheus
+  template:
+    metadata:
+      labels:
+        app: prometheus
+    spec:
+      serviceAccountName: prometheus
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v2.53.0
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time=15d
+            - --web.enable-lifecycle
+            - --web.enable-admin-api
+          ports:
+            - containerPort: 9090
+              name: web
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "200m"
+            limits:
+              memory: "2Gi"
+              cpu: "1"
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: 9090
+            initialDelaySeconds: 15
+            periodSeconds: 5
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+            - name: prometheus-data
+              mountPath: /prometheus
+      volumes:
+        - name: config
+          configMap:
+            name: prometheus-config
+        - name: prometheus-data
+          persistentVolumeClaim:
+            claimName: prometheus-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: monitoring
+spec:
+  selector:
+    app: prometheus
+  ports:
+    - port: 9090
+      targetPort: 9090
+      name: web

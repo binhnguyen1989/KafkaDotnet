@@ -1,0 +1,238 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# NetworkPolicies — KafkaDotnet
+#
+# Default posture: deny all ingress and egress within/between namespaces.
+# Each policy below opens ONLY the specific paths that are needed.
+#
+# Allowed paths:
+#   services → infra:5432  (Postgres)
+#   services → infra:6379  (Redis)
+#   services → kafka:9092  (Kafka brokers)
+#   services → kafka:8081  (Schema Registry)
+#   services → services:80 (inter-service HTTP — e.g. saga HTTP fallback)
+#   monitoring → *:metrics  (Prometheus scrape)
+#   kafka brokers ↔ kafka brokers  (kRaft quorum on :9093)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# ── Default deny-all in services namespace ─────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: services
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+# ── Services → Postgres ────────────────────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-services-to-postgres
+  namespace: infra
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: services
+      ports:
+        - port: 5432
+          protocol: TCP
+---
+# ── Services → Redis ──────────────────────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-services-to-redis
+  namespace: infra
+spec:
+  podSelector:
+    matchLabels:
+      app: redis
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: services
+      ports:
+        - port: 6379
+          protocol: TCP
+---
+# ── Services → Kafka (brokers + schema-registry) ──────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-services-to-kafka
+  namespace: kafka
+spec:
+  podSelector: {}   # applies to all pods in kafka namespace
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: services
+      ports:
+        - port: 9092   # broker
+          protocol: TCP
+        - port: 8081   # schema-registry
+          protocol: TCP
+        - port: 8083   # kafka-connect REST
+          protocol: TCP
+---
+# ── Kafka brokers ↔ kRaft quorum ──────────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kafka-internal
+  namespace: kafka
+spec:
+  podSelector:
+    matchLabels:
+      app: kafka
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: kafka
+      ports:
+        - port: 9092
+        - port: 9093   # kRaft controller
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: kafka
+      ports:
+        - port: 9092
+        - port: 9093
+---
+# ── Egress: services pods allowed to reach infra + kafka + DNS ────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-services-egress
+  namespace: services
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    # Postgres
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: infra
+          podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - port: 5432
+    # Redis
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: infra
+          podSelector:
+            matchLabels:
+              app: redis
+      ports:
+        - port: 6379
+    # Kafka brokers
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kafka
+          podSelector:
+            matchLabels:
+              app: kafka
+      ports:
+        - port: 9092
+    # Schema Registry
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kafka
+          podSelector:
+            matchLabels:
+              app: schema-registry
+      ports:
+        - port: 8081
+    # DNS
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+---
+# ── Prometheus can scrape all namespaces ──────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-prometheus-scrape
+  namespace: services
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-prometheus-scrape
+  namespace: kafka
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: 9404   # JMX exporter
+        - port: 8081   # schema-registry metrics
+        - port: 8083   # kafka-connect metrics
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-prometheus-scrape
+  namespace: infra
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: 9187   # postgres-exporter
+        - port: 9121   # redis-exporter

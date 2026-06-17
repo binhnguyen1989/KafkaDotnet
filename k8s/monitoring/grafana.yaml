@@ -1,0 +1,332 @@
+---
+# ── Grafana PVC — dashboards and settings survive pod restarts ─────────────────
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: grafana-data
+  namespace: monitoring
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 5Gi
+---
+---
+# ── Grafana ConfigMap — datasource ────────────────────────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-datasources
+  namespace: monitoring
+data:
+  datasources.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        type: prometheus
+        url: http://prometheus.monitoring.svc.cluster.local:9090
+        access: proxy
+        isDefault: true
+        editable: false
+---
+# ── Grafana ConfigMap — dashboards provisioning ───────────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-provider
+  namespace: monitoring
+data:
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: default
+        orgId: 1
+        folder: KafkaDotnet
+        type: file
+        options:
+          path: /var/lib/grafana/dashboards
+---
+# ── Grafana ConfigMap — KafkaDotnet dashboard JSON ───────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+  namespace: monitoring
+data:
+  kafkadotnet.json: |
+    {
+      "title": "KafkaDotnet — System Overview",
+      "uid": "kafkadotnet-overview",
+      "schemaVersion": 38,
+      "refresh": "15s",
+      "time": { "from": "now-1h", "to": "now" },
+      "panels": [
+        {
+          "id": 1, "type": "stat", "title": "Consumer Lag — inventory-service",
+          "gridPos": {"h":4,"w":6,"x":0,"y":0},
+          "targets": [{"expr":"sum(kafka_consumer_lag_total{consumer_group=\"inventory-service\"})","legendFormat":"Lag"}],
+          "fieldConfig": {"defaults":{"thresholds":{"steps":[{"color":"green","value":0},{"color":"yellow","value":100},{"color":"red","value":1000}]}}}
+        },
+        {
+          "id": 2, "type": "stat", "title": "Consumer Lag — payment-service",
+          "gridPos": {"h":4,"w":6,"x":6,"y":0},
+          "targets": [{"expr":"sum(kafka_consumer_lag_total{consumer_group=\"payment-service\"})","legendFormat":"Lag"}],
+          "fieldConfig": {"defaults":{"thresholds":{"steps":[{"color":"green","value":0},{"color":"yellow","value":100},{"color":"red","value":1000}]}}}
+        },
+        {
+          "id": 3, "type": "stat", "title": "Consumer Lag — order-saga",
+          "gridPos": {"h":4,"w":6,"x":12,"y":0},
+          "targets": [{"expr":"sum(kafka_consumer_lag_total{consumer_group=\"order-saga\"})","legendFormat":"Lag"}],
+          "fieldConfig": {"defaults":{"thresholds":{"steps":[{"color":"green","value":0},{"color":"yellow","value":100},{"color":"red","value":1000}]}}}
+        },
+        {
+          "id": 4, "type": "stat", "title": "Outbox Pending",
+          "gridPos": {"h":4,"w":6,"x":18,"y":0},
+          "targets": [{"expr":"outbox_pending_count","legendFormat":"Pending"}],
+          "fieldConfig": {"defaults":{"thresholds":{"steps":[{"color":"green","value":0},{"color":"yellow","value":500},{"color":"red","value":2000}]}}}
+        },
+        {
+          "id": 5, "type": "timeseries", "title": "Consumer Lag Over Time (all groups)",
+          "gridPos": {"h":8,"w":24,"x":0,"y":4},
+          "targets": [{"expr":"kafka_consumer_lag_total","legendFormat":"{{consumer_group}} / {{topic}} / p{{partition}}"}]
+        },
+        {
+          "id": 6, "type": "timeseries", "title": "Outbox Relay Throughput",
+          "gridPos": {"h":8,"w":12,"x":0,"y":12},
+          "targets": [
+            {"expr":"rate(outbox_messages_relayed_total[1m])","legendFormat":"Relayed/s"},
+            {"expr":"rate(outbox_relay_errors_total[1m])","legendFormat":"Errors/s"}
+          ]
+        },
+        {
+          "id": 7, "type": "timeseries", "title": "Payment Success vs Failure Rate",
+          "gridPos": {"h":8,"w":12,"x":12,"y":12},
+          "targets": [
+            {"expr":"rate(kafka_messages_consumed_total{topic=\"payment.captured\"}[1m])","legendFormat":"Captured/s"},
+            {"expr":"rate(kafka_messages_consumed_total{topic=\"payment.failed\"}[1m])","legendFormat":"Failed/s"}
+          ]
+        },
+        {
+          "id": 8, "type": "stat", "title": "Stale Claimed Outbox Rows",
+          "gridPos": {"h":4,"w":6,"x":0,"y":20},
+          "targets": [{"expr":"outbox_stale_claimed_count","legendFormat":"Stale"}],
+          "fieldConfig": {"defaults":{"thresholds":{"steps":[{"color":"green","value":0},{"color":"red","value":1}]}}}
+        },
+        {
+          "id": 9, "type": "stat", "title": "Orphaned Inventory Reservations",
+          "gridPos": {"h":4,"w":6,"x":6,"y":20},
+          "targets": [{"expr":"inventory_orphaned_reservations_total","legendFormat":"Orphaned"}],
+          "fieldConfig": {"defaults":{"thresholds":{"steps":[{"color":"green","value":0},{"color":"red","value":1}]}}}
+        },
+        {
+          "id": 10, "type": "timeseries", "title": "Produce Latency p99 (ms)",
+          "gridPos": {"h":8,"w":12,"x":12,"y":20},
+          "targets": [{"expr":"histogram_quantile(0.99, rate(kafka_produce_duration_ms_bucket[5m]))","legendFormat":"p99"}]
+        }
+      ]
+    }
+---
+# ── Grafana Secret ─────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Secret
+metadata:
+  name: grafana-secret
+  namespace: monitoring
+type: Opaque
+stringData:
+  # Change in production — use external-secrets-operator or Vault
+  admin-user:     admin
+  admin-password: changeme
+---
+# ── Grafana Deployment ─────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: monitoring
+  labels:
+    app: grafana
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+    spec:
+      securityContext:
+        fsGroup: 472
+        runAsUser: 472
+
+      containers:
+        - name: grafana
+          image: grafana/grafana:11.0.0
+          ports:
+            - containerPort: 3000
+              name: web
+          env:
+            - name: GF_SECURITY_ADMIN_USER
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-secret
+                  key: admin-user
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-secret
+                  key: admin-password
+            - name: GF_USERS_ALLOW_SIGN_UP
+              value: "false"
+            - name: GF_ANALYTICS_REPORTING_ENABLED
+              value: "false"
+            - name: GF_PATHS_PROVISIONING
+              value: /etc/grafana/provisioning
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 15
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          volumeMounts:
+            - name: grafana-data
+              mountPath: /var/lib/grafana
+            - name: datasources
+              mountPath: /etc/grafana/provisioning/datasources
+            - name: dashboard-provider
+              mountPath: /etc/grafana/provisioning/dashboards
+            - name: dashboards
+              mountPath: /var/lib/grafana/dashboards
+      volumes:
+        - name: grafana-data
+          persistentVolumeClaim:
+            claimName: grafana-data
+        - name: datasources
+          configMap:
+            name: grafana-datasources
+        - name: dashboard-provider
+          configMap:
+            name: grafana-dashboard-provider
+        - name: dashboards
+          configMap:
+            name: grafana-dashboards
+---
+# ── Grafana Service ────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  namespace: monitoring
+  labels:
+    app: grafana
+spec:
+  selector:
+    app: grafana
+  ports:
+    - port: 3000
+      targetPort: 3000
+      name: web
+  type: ClusterIP
+---
+# ── Alertmanager (receives Prometheus alerts, sends to Slack/PagerDuty) ────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alertmanager-config
+  namespace: monitoring
+data:
+  alertmanager.yml: |
+    global:
+      resolve_timeout: 5m
+    route:
+      receiver: slack-default
+      group_by: [alertname, job]
+      group_wait:      30s
+      group_interval:  5m
+      repeat_interval: 12h
+      routes:
+        - match:
+            severity: critical
+          receiver: pagerduty-critical
+          continue: true
+        - match:
+            severity: warning
+          receiver: slack-default
+    receivers:
+      - name: slack-default
+        slack_configs:
+          - api_url: "${SLACK_WEBHOOK_URL}"
+            channel: "#alerts-kafkadotnet"
+            title: '[{{ .Status | toUpper }}] {{ .GroupLabels.alertname }}'
+            text: '{{ range .Alerts }}{{ .Annotations.description }}{{ end }}'
+      - name: pagerduty-critical
+        pagerduty_configs:
+          - service_key: "${PAGERDUTY_KEY}"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alertmanager
+  namespace: monitoring
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: alertmanager
+  template:
+    metadata:
+      labels:
+        app: alertmanager
+    spec:
+      containers:
+        - name: alertmanager
+          image: prom/alertmanager:v0.27.0
+          args:
+            - --config.file=/etc/alertmanager/alertmanager.yml
+            - --storage.path=/alertmanager
+          ports:
+            - containerPort: 9093
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "50m"
+            limits:
+              memory: "128Mi"
+              cpu: "100m"
+          volumeMounts:
+            - name: config
+              mountPath: /etc/alertmanager
+            - name: storage
+              mountPath: /alertmanager
+      volumes:
+        - name: config
+          configMap:
+            name: alertmanager-config
+        - name: storage
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alertmanager
+  namespace: monitoring
+spec:
+  selector:
+    app: alertmanager
+  ports:
+    - port: 9093
+      targetPort: 9093

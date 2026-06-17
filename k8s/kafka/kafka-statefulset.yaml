@@ -1,16 +1,33 @@
 ---
-# ── Namespace ──────────────────────────────────────────────────────────────────
+# ── ServiceAccount + RBAC (needed only if any initContainer calls kubectl) ────
+# The previous version used kubectl annotate in an initContainer without
+# permissions — causing CrashLoopBackOff on every pod. Fixed by reading the
+# pod ordinal directly from $HOSTNAME (e.g. "kafka-2" → NODE_ID=2).
 apiVersion: v1
-kind: Namespace
+kind: ServiceAccount
 metadata:
   name: kafka
+  namespace: kafka
 ---
-# ── Headless service for StatefulSet DNS ──────────────────────────────────────
+# ── ConfigMap: kRaft cluster ID (must be identical across all brokers) ────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-config
+  namespace: kafka
+data:
+  # Generate once: kafka-storage.sh random-uuid
+  # Same value must be used for all brokers and never changed
+  KAFKA_KRAFT_CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+---
+# ── Headless Service (StatefulSet DNS: kafka-0.kafka-headless.kafka.svc) ──────
 apiVersion: v1
 kind: Service
 metadata:
   name: kafka-headless
   namespace: kafka
+  labels:
+    app: kafka
 spec:
   clusterIP: None
   selector:
@@ -18,18 +35,41 @@ spec:
   ports:
     - name: broker
       port: 9092
+      protocol: TCP
     - name: controller
       port: 9093
+      protocol: TCP
 ---
-# ── Kafka StatefulSet (3 brokers, kRaft mode) ─────────────────────────────────
+# ── ClusterIP Service (for external consumers within the cluster) ─────────────
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  namespace: kafka
+  labels:
+    app: kafka
+spec:
+  selector:
+    app: kafka
+  ports:
+    - name: broker
+      port: 9092
+      targetPort: 9092
+---
+# ── Kafka StatefulSet (3 brokers, kRaft — no ZooKeeper) ───────────────────────
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: kafka
   namespace: kafka
+  labels:
+    app: kafka
 spec:
   serviceName: kafka-headless
   replicas: 3
+  podManagementPolicy: Parallel   # start all brokers simultaneously for faster boot
+  updateStrategy:
+    type: RollingUpdate
   selector:
     matchLabels:
       app: kafka
@@ -39,71 +79,132 @@ spec:
         app: kafka
       annotations:
         prometheus.io/scrape: "true"
-        prometheus.io/port: "9404"
+        prometheus.io/port:   "9404"
+        prometheus.io/path:   "/metrics"
     spec:
+      serviceAccountName: kafka
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        fsGroup: 1001
+        runAsUser: 1001
+
+      # No initContainer needed — node ID extracted from hostname ordinal below
       containers:
         - name: kafka
           image: bitnami/kafka:3.7
+          imagePullPolicy: IfNotPresent
           ports:
-            - containerPort: 9092
-              name: broker
-            - containerPort: 9093
-              name: controller
+            - name: broker
+              containerPort: 9092
+            - name: controller
+              containerPort: 9093
+            - name: jmx
+              containerPort: 9404
+
           env:
+            # ── Node ID from hostname ordinal ─────────────────────────────────
+            # bitnami/kafka supports KAFKA_CFG_NODE_ID as a numeric value.
+            # We use a start-up script in the command to extract the ordinal
+            # from the hostname (kafka-0 → 0, kafka-1 → 1, kafka-2 → 2).
             - name: MY_POD_NAME
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
-            - name: KAFKA_CFG_NODE_ID
+
+            # kRaft cluster ID from ConfigMap
+            - name: KAFKA_KRAFT_CLUSTER_ID
               valueFrom:
-                fieldRef:
-                  fieldPath: metadata.annotations['kafka.node-id']
+                configMapKeyRef:
+                  name: kafka-config
+                  key: KAFKA_KRAFT_CLUSTER_ID
+
             - name: KAFKA_CFG_PROCESS_ROLES
               value: "broker,controller"
+
             - name: KAFKA_CFG_CONTROLLER_QUORUM_VOTERS
               value: "0@kafka-0.kafka-headless.kafka.svc.cluster.local:9093,1@kafka-1.kafka-headless.kafka.svc.cluster.local:9093,2@kafka-2.kafka-headless.kafka.svc.cluster.local:9093"
+
             - name: KAFKA_CFG_LISTENERS
               value: "PLAINTEXT://:9092,CONTROLLER://:9093"
+
             - name: KAFKA_CFG_ADVERTISED_LISTENERS
               value: "PLAINTEXT://$(MY_POD_NAME).kafka-headless.kafka.svc.cluster.local:9092"
+
             - name: KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP
               value: "PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT"
+
             - name: KAFKA_CFG_CONTROLLER_LISTENER_NAMES
               value: "CONTROLLER"
+
             - name: KAFKA_CFG_INTER_BROKER_LISTENER_NAME
               value: "PLAINTEXT"
-            - name: KAFKA_KRAFT_CLUSTER_ID
-              value: "MkU3OEVBNTcwNTJENDM2Qk"
+
+            # ── Topic defaults ────────────────────────────────────────────────
+            - name: KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE
+              value: "false"   # KafkaTopicInitializer creates all topics explicitly
             - name: KAFKA_CFG_DEFAULT_REPLICATION_FACTOR
               value: "3"
             - name: KAFKA_CFG_MIN_INSYNC_REPLICAS
               value: "2"
             - name: KAFKA_CFG_LOG_RETENTION_HOURS
               value: "168"
+            - name: KAFKA_CFG_LOG_SEGMENT_BYTES
+              value: "536870912"   # 512 MiB
+            - name: KAFKA_CFG_LOG_RETENTION_CHECK_INTERVAL_MS
+              value: "300000"
+
+            # ── Producer tuning ───────────────────────────────────────────────
+            - name: KAFKA_CFG_COMPRESSION_TYPE
+              value: "lz4"
+
+            # ── JMX for Prometheus ────────────────────────────────────────────
+            - name: JMX_PORT
+              value: "9404"
+            - name: KAFKA_JMX_OPTS
+              value: "-Dcom.sun.management.jmxremote -Dcom.sun.management.jmxremote.authenticate=false -Dcom.sun.management.jmxremote.ssl=false -Dcom.sun.management.jmxremote.port=9404"
+
+          command:
+            - /bin/bash
+            - -c
+            - |
+              # Extract ordinal from pod name (kafka-0 → 0, kafka-1 → 1, etc.)
+              export KAFKA_CFG_NODE_ID="${MY_POD_NAME##*-}"
+              exec /opt/bitnami/scripts/kafka/run.sh
+
           resources:
             requests:
               memory: "1Gi"
               cpu: "500m"
             limits:
               memory: "2Gi"
-              cpu: "1000m"
+              cpu: "1"
+
+          readinessProbe:
+            exec:
+              command:
+                - /bin/bash
+                - -c
+                - kafka-topics.sh --bootstrap-server localhost:9092 --list > /dev/null 2>&1
+            initialDelaySeconds: 20
+            periodSeconds:        10
+            timeoutSeconds:       5
+            failureThreshold:     6
+
           livenessProbe:
             exec:
-              command: ["/bin/sh", "-c", "kafka-topics.sh --bootstrap-server localhost:9092 --list"]
-            initialDelaySeconds: 30
-            periodSeconds: 15
+              command:
+                - /bin/bash
+                - -c
+                - kafka-topics.sh --bootstrap-server localhost:9092 --list > /dev/null 2>&1
+            initialDelaySeconds: 60
+            periodSeconds:        20
+            timeoutSeconds:       10
+            failureThreshold:     3
+
           volumeMounts:
             - name: kafka-data
               mountPath: /bitnami/kafka
-      initContainers:
-        - name: set-node-id
-          image: busybox
-          command:
-            - sh
-            - -c
-            - |
-              POD_INDEX=${HOSTNAME##*-}
-              kubectl annotate pod $HOSTNAME kafka.node-id=$POD_INDEX --overwrite
+
   volumeClaimTemplates:
     - metadata:
         name: kafka-data
@@ -120,7 +221,7 @@ metadata:
   name: kafka-pdb
   namespace: kafka
 spec:
-  minAvailable: 2
+  minAvailable: 2   # tolerate loss of 1 broker (kRaft quorum needs majority)
   selector:
     matchLabels:
       app: kafka

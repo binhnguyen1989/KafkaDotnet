@@ -1,0 +1,153 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notification-service
+  namespace: services
+  labels:
+    app: notification-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: notification-service
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: notification-service
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path:   "/metrics"
+        prometheus.io/port:   "8080"
+    spec:
+      imagePullSecrets:
+        - name: registry-credentials
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: notification-service
+          image: your-registry/notification-service:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8080
+              name: http
+          env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: "Production"
+            - name: ASPNETCORE_URLS
+              value: "http://+:8080"
+            - name: ConnectionStrings__Postgres
+              valueFrom:
+                secretKeyRef:
+                  name: db-secret
+                  key: connection-string
+            - name: ConnectionStrings__Redis
+              valueFrom:
+                secretKeyRef:
+                  name: redis-secret
+                  key: connection-string
+            - name: Kafka__BootstrapServers
+              value: "kafka-0.kafka-headless.kafka.svc.cluster.local:9092,kafka-1.kafka-headless.kafka.svc.cluster.local:9092,kafka-2.kafka-headless.kafka.svc.cluster.local:9092"
+            - name: Kafka__SchemaRegistryUrl
+              value: "http://schema-registry.kafka.svc.cluster.local:8081"
+            - name: Kafka__AutoRegisterSchemas
+              value: "false"
+            - name: Kafka__SubjectNameStrategy
+              value: "Topic"
+            # Email / push settings from Secret
+            - name: Notifications__SmtpHost
+              valueFrom:
+                secretKeyRef:
+                  name: notification-secret
+                  key: smtp-host
+            - name: Notifications__SmtpPort
+              valueFrom:
+                secretKeyRef:
+                  name: notification-secret
+                  key: smtp-port
+            - name: Notifications__SmtpUser
+              valueFrom:
+                secretKeyRef:
+                  name: notification-secret
+                  key: smtp-user
+            - name: Notifications__SmtpPassword
+              valueFrom:
+                secretKeyRef:
+                  name: notification-secret
+                  key: smtp-password
+            - name: LagReporter__ConsumerGroups__0
+              value: "notification-service"
+            - name: LagReporter__PollIntervalSeconds
+              value: "15"
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "50m"
+            limits:
+              memory: "256Mi"
+              cpu: "200m"
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 10"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notification-service
+  namespace: services
+  labels:
+    app: notification-service
+spec:
+  selector:
+    app: notification-service
+  ports:
+    - port: 80
+      targetPort: 8080
+      name: http
+---
+# Notification service only needs 1 replica (stateless, low volume)
+# Scale up if email queue grows — lag reporter will alert on this
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: notification-service-pdb
+  namespace: services
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: notification-service
+---
+# ── Notification Secret placeholder ──────────────────────────────────────────
+apiVersion: v1
+kind: Secret
+metadata:
+  name: notification-secret
+  namespace: services
+type: Opaque
+stringData:
+  smtp-host:     "smtp.sendgrid.net"
+  smtp-port:     "587"
+  smtp-user:     "apikey"
+  smtp-password: "REPLACE_WITH_SENDGRID_KEY"

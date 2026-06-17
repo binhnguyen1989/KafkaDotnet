@@ -1,33 +1,29 @@
 using KafkaDotnet.Infrastructure;
-using KafkaDotnet.NotificationService.Channels;
 using KafkaDotnet.NotificationService.Consumers;
+using KafkaDotnet.NotificationService.Features.Notifications;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddControllers();
 
-// ── Infrastructure (Kafka, Redis, health checks, OTel) ────────────────────────
+// ── Infrastructure (Kafka, Redis, OTel, health checks) ────────────────────────
 builder.Services.AddInfrastructure(builder.Configuration, "notification-service");
 
-// ── Notification channel — swap with real email/SMS provider in production ────
-// Prod: builder.Services.AddSingleton<INotificationChannel, SendGridChannel>();
-// Staging: builder.Services.AddSingleton<INotificationChannel, SendGridChannel>();
-// Dev: uses LoggingNotificationChannel (logs to console — no emails sent)
-builder.Services.AddSingleton<INotificationChannel, LoggingNotificationChannel>();
+// ── Notification sender ────────────────────────────────────────────────────────
+builder.Services.Configure<NotificationOptions>(builder.Configuration.GetSection("Notifications"));
+builder.Services.AddSingleton<INotificationSender, SmtpNotificationSender>();
 
-// ── Kafka consumers ───────────────────────────────────────────────────────────
-// These are the missing consumers that caused "delays in billing notifications"
+// ── Kafka consumers ────────────────────────────────────────────────────────────
 builder.Services.AddHostedService<OrderConfirmedNotificationConsumer>();
 builder.Services.AddHostedService<PaymentCapturedNotificationConsumer>();
 builder.Services.AddHostedService<OrderCancelledNotificationConsumer>();
 
-// ── Exception handling ────────────────────────────────────────────────────────
+// ── Exception handling ─────────────────────────────────────────────────────────
 builder.Services.AddProblemDetails();
-builder.Services.AddExceptionHandler<NotificationExceptionHandler>();
+builder.Services.AddExceptionHandler<DefaultExceptionHandler>();
 
 var app = builder.Build();
-
 app.UseExceptionHandler();
 app.MapControllers();
 app.MapPrometheusScrapingEndpoint("/metrics");
@@ -36,13 +32,11 @@ app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = _ => t
 
 app.Run();
 
-// ── Exception handler ──────────────────────────────────────────────────────────
-public sealed class NotificationExceptionHandler(ILogger<NotificationExceptionHandler> logger)
-    : IExceptionHandler
+public sealed class DefaultExceptionHandler(ILogger<DefaultExceptionHandler> logger) : IExceptionHandler
 {
     public async ValueTask<bool> TryHandleAsync(HttpContext ctx, Exception ex, CancellationToken ct)
     {
-        logger.LogError(ex, "Unhandled exception in NotificationService");
+        logger.LogError(ex, "Unhandled exception");
         ctx.Response.StatusCode = 500;
         await ctx.Response.WriteAsJsonAsync(new { title = "Internal server error" }, ct);
         return true;

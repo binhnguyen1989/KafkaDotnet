@@ -1,0 +1,102 @@
+---
+# ── Schema scripts ConfigMap ──────────────────────────────────────────────────
+# Mounts register-schemas.sh into the schema-registration Job pod
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: schema-scripts
+  namespace: kafka
+data:
+  register-schemas.sh: |
+    #!/bin/sh
+    set -e
+    SR="${SCHEMA_REGISTRY_URL:-http://schema-registry:8081}"
+    SCHEMAS_DIR="/schemas"
+    COMPAT="${SCHEMA_COMPATIBILITY:-BACKWARD}"
+    echo "Waiting for Schema Registry at $SR ..."
+    for i in $(seq 1 30); do
+      if wget -q -O- "$SR/subjects" > /dev/null 2>&1; then
+        echo "Schema Registry is ready."
+        break
+      fi
+      [ "$i" -eq 30 ] && echo "Timeout waiting for Schema Registry" && exit 1
+      sleep 2
+    done
+    echo "Setting compatibility: $COMPAT"
+    wget -q -O- --post-data="{\"compatibility\":\"$COMPAT\"}" \
+      --header="Content-Type: application/vnd.schemaregistry.v1+json" \
+      "$SR/config" > /dev/null
+    FAIL=0
+    for f in "$SCHEMAS_DIR"/*.json; do
+      subject=$(basename "$f" .json)
+      schema=$(cat "$f")
+      payload=$(printf '{"schemaType":"JSON","schema":"%s"}' "$(echo "$schema" | sed 's/"/\\"/g' | tr -d '\n')")
+      resp=$(wget -q -O- --post-data="$payload" \
+        --header="Content-Type: application/vnd.schemaregistry.v1+json" \
+        "$SR/subjects/$subject/versions" 2>&1 || true)
+      if echo "$resp" | grep -q '"id"'; then
+        echo "  OK $subject"
+      else
+        echo "  FAIL $subject: $resp"
+        FAIL=$((FAIL+1))
+      fi
+    done
+    [ "$FAIL" -gt 0 ] && echo "Schema registration had $FAIL failures" && exit 1
+    echo "All schemas registered successfully."
+---
+# ── Schema definitions ConfigMap ──────────────────────────────────────────────
+# Contains every JSON Schema file from schemas/ directory
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: schema-definitions
+  namespace: kafka
+data:
+  orders.created-value.json: |
+    {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "OrderCreatedIntegrationEvent",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["eventId","aggregateId","occurredOn","customerId","status","totalAmount","lineItems"],
+      "properties": {
+        "eventId":     {"type":"string","format":"uuid"},
+        "aggregateId": {"type":"string"},
+        "eventType":   {"type":"string","const":"orders.created"},
+        "occurredOn":  {"type":"string","format":"date-time"},
+        "customerId":  {"type":"string","minLength":1,"maxLength":100},
+        "status":      {"type":"string","enum":["Pending","InventoryReserved","Confirmed","Cancelled"]},
+        "totalAmount": {"type":"number","minimum":0},
+        "lineItems":   {"type":"array","minItems":1,"items":{"$ref":"#/definitions/OrderLineItemDto"}}
+      },
+      "definitions": {
+        "OrderLineItemDto": {
+          "type":"object","additionalProperties":false,
+          "required":["productId","quantity","unitPrice"],
+          "properties": {
+            "productId":   {"type":"string","minLength":1},
+            "productName": {"type":"string"},
+            "quantity":    {"type":"integer","minimum":1},
+            "unitPrice":   {"type":"number","minimum":0}
+          }
+        }
+      }
+    }
+  orders.cancelled-value.json: |
+    {"$schema":"http://json-schema.org/draft-07/schema#","title":"OrderCancelledIntegrationEvent","type":"object","additionalProperties":false,"required":["eventId","aggregateId","occurredOn","reason"],"properties":{"eventId":{"type":"string","format":"uuid"},"aggregateId":{"type":"string"},"eventType":{"type":"string","const":"orders.cancelled"},"occurredOn":{"type":"string","format":"date-time"},"reason":{"type":"string","minLength":1,"maxLength":500}}}
+  orders.confirmed-value.json: |
+    {"$schema":"http://json-schema.org/draft-07/schema#","title":"OrderConfirmedIntegrationEvent","type":"object","additionalProperties":false,"required":["eventId","aggregateId","occurredOn","customerId","totalAmount"],"properties":{"eventId":{"type":"string","format":"uuid"},"aggregateId":{"type":"string"},"eventType":{"type":"string","const":"orders.confirmed"},"occurredOn":{"type":"string","format":"date-time"},"customerId":{"type":"string"},"totalAmount":{"type":"number","minimum":0}}}
+  inventory.reserved-value.json: |
+    {"$schema":"http://json-schema.org/draft-07/schema#","title":"InventoryReservedIntegrationEvent","type":"object","additionalProperties":false,"required":["eventId","aggregateId","occurredOn","orderId","reservedItems"],"properties":{"eventId":{"type":"string","format":"uuid"},"aggregateId":{"type":"string"},"eventType":{"type":"string","const":"inventory.reserved"},"occurredOn":{"type":"string","format":"date-time"},"orderId":{"type":"string"},"reservedItems":{"type":"array","minItems":1,"items":{"type":"object","required":["productId","quantity"],"properties":{"productId":{"type":"string"},"quantity":{"type":"integer","minimum":1}}}}}
+  inventory.reservation-failed-value.json: |
+    {"$schema":"http://json-schema.org/draft-07/schema#","title":"InventoryReservationFailedIntegrationEvent","type":"object","additionalProperties":false,"required":["eventId","aggregateId","occurredOn","orderId","reason"],"properties":{"eventId":{"type":"string","format":"uuid"},"aggregateId":{"type":"string"},"eventType":{"type":"string","const":"inventory.reservation-failed"},"occurredOn":{"type":"string","format":"date-time"},"orderId":{"type":"string"},"reason":{"type":"string","minLength":1,"maxLength":500}}}
+  payment.authorised-value.json: |
+    {"$schema":"http://json-schema.org/draft-07/schema#","title":"PaymentAuthorisedIntegrationEvent","type":"object","additionalProperties":false,"required":["eventId","aggregateId","occurredOn","orderId","amount","currency"],"properties":{"eventId":{"type":"string","format":"uuid"},"aggregateId":{"type":"string"},"eventType":{"type":"string","const":"payment.authorised"},"occurredOn":{"type":"string","format":"date-time"},"orderId":{"type":"string"},"amount":{"type":"number","minimum":0},"currency":{"type":"string","minLength":3,"maxLength":3},"gatewayReference":{"type":"string"}}}
+  payment.captured-value.json: |
+    {"$schema":"http://json-schema.org/draft-07/schema#","title":"PaymentCapturedIntegrationEvent","type":"object","additionalProperties":false,"required":["eventId","aggregateId","occurredOn","orderId","amount","currency"],"properties":{"eventId":{"type":"string","format":"uuid"},"aggregateId":{"type":"string"},"eventType":{"type":"string","const":"payment.captured"},"occurredOn":{"type":"string","format":"date-time"},"orderId":{"type":"string"},"amount":{"type":"number","minimum":0},"currency":{"type":"string","minLength":3,"maxLength":3},"gatewayReference":{"type":"string"}}}
+  payment.failed-value.json: |
+    {"$schema":"http://json-schema.org/draft-07/schema#","title":"PaymentFailedIntegrationEvent","type":"object","additionalProperties":false,"required":["eventId","aggregateId","occurredOn","orderId","reason","failureCode"],"properties":{"eventId":{"type":"string","format":"uuid"},"aggregateId":{"type":"string"},"eventType":{"type":"string","const":"payment.failed"},"occurredOn":{"type":"string","format":"date-time"},"orderId":{"type":"string"},"reason":{"type":"string"},"failureCode":{"type":"string"}}}
+  payment.refund-requested-value.json: |
+    {"$schema":"http://json-schema.org/draft-07/schema#","title":"PaymentRefundRequestedIntegrationEvent","type":"object","additionalProperties":false,"required":["eventId","aggregateId","occurredOn","orderId"],"properties":{"eventId":{"type":"string","format":"uuid"},"aggregateId":{"type":"string"},"eventType":{"type":"string","const":"payment.refund-requested"},"occurredOn":{"type":"string","format":"date-time"},"orderId":{"type":"string"},"amount":{"type":"number"},"reason":{"type":"string"}}}
+  payment.refunded-value.json: |
+    {"$schema":"http://json-schema.org/draft-07/schema#","title":"PaymentRefundedIntegrationEvent","type":"object","additionalProperties":false,"required":["eventId","aggregateId","occurredOn","orderId"],"properties":{"eventId":{"type":"string","format":"uuid"},"aggregateId":{"type":"string"},"eventType":{"type":"string","const":"payment.refunded"},"occurredOn":{"type":"string","format":"date-time"},"orderId":{"type":"string"},"amount":{"type":"number"},"gatewayReference":{"type":"string"}}}
